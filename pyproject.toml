@@ -1,0 +1,18 @@
+[project]
+name = "telegram-agent"
+version = "0.1.0"
+description = "A Telegram bot that relays messages to `lightpanda agent` and replays watches with `lightpanda run`"
+requires-python = ">=3.12"
+dependencies = ["python-telegram-bot[job-queue]>=22.6,<23"]
+
+[dependency-groups]
+dev = ["ruff>=0.6"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
