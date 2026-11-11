@@ -18,7 +18,7 @@ The bot does two things:
 
 ```console
 you> Find me a used road bike for sale in San Francisco under $400 on Craigslist.
-     Give me the 3 best, with price and link.
+     Give me the 3 best, with price and link. Keep it short.
 bot> 1. 56cm Trek Alpha 1000, "as new", 24-speed: $350
         https://www.craigslist.org/view/d/san-francisco-56cm-trek-alpha-1000-as/…
      ...
@@ -62,6 +62,7 @@ Commands: a plain message, `/watch <goal> [every=10m]` (`s`/`m`/`h`, at least 1 
 | `TELEGRAM_OWNER_ID` | required | the only user the bot answers |
 | `LIGHTPANDA_BIN` | required | the Lightpanda binary |
 | `LP_PROVIDER` / `LP_MODEL` | auto-detected | passed as `--provider` / `--model`; set `LP_PROVIDER` when several keys are in the environment |
+| `LP_EFFORT` | the agent's default | passed as `--effort`; `low` makes each step faster, and the take uses it |
 | `LP_COOKIES` | off | a cookie file loaded and saved on every run, so a login done in a chat carries over to watches |
 | `LP_ALLOW_CIDRS` | none | comma-separated ranges exempted from `--block-private-networks`, e.g. `127.0.0.1/32` for a local test page |
 | `WATCH_MIN_EVERY` | `60` | shortest allowed interval in seconds |
@@ -75,7 +76,7 @@ the machine itself unless you exempt a range with `LP_ALLOW_CIDRS`.
 `take.py` records the demo on an Android phone, with nobody touching it:
 
 ```console
-LP_PROVIDER=anthropic LP_MODEL=claude-haiku-5-5 uv run take.py
+LP_PROVIDER=anthropic LP_MODEL=claude-haiku-5-5 LP_EFFORT=low uv run take.py
 ```
 
 It needs `adb` and `scrcpy`, one phone plugged in with USB debugging allowed, Telegram installed,
@@ -84,28 +85,40 @@ and the phone unlocked. The rest it does itself:
 - deletes the whole chat with the bot through the Bot API (bots may delete both sides of a private
   chat for 48 hours), restarts Telegram so the phone redraws it, and taps Start, so the take opens
   on `/start` and the bot's one-line intro;
-- keeps the screen on and turns on Do Not Disturb, then restores both settings afterwards;
+- keeps the screen on, turns on Do Not Disturb, turns pop-up notifications off (Do Not Disturb
+  only mutes them by default) and snoozes the ones already posted, then undoes all of it;
 - records with `scrcpy --record` while it types each message over `adb`: the Craigslist search,
-  the B&B contact form, then `/watch` on the search.
+  the B&B contact form, then `/watch` on the search;
+- after the watch, scrolls back to the recorded script and down through it at reading pace, since
+  Telegram leaves the view on the result that arrives with it.
 
 Each step waits for the bot's `event=` log line, not a timer, and the take is rejected when a
 reply misses what it must contain: `$` prices with Craigslist links, the site's "Thanks for
 getting in touch", a watch whose replay returns listings. A rejected take is retried from a
 cleared chat, up to `--tries` times (default 3). The video lands in `results/take-<stamp>.mp4`,
 next to a `.marks.txt` timeline for editing. `--only find message` runs a subset, and `--hold`
-sets how long each reply stays on screen. Messages can't contain an apostrophe, which
-`adb shell input text` can't type.
+sets how long each reply stays on screen. Each message is typed in one go, since the open keyboard
+pushes the last reply up under the header, and "Keep it short." keeps the search answer to one
+screen. Messages can't contain an apostrophe, which `adb shell input text` can't type.
 
-Expect each step to take 15 to 40 s with `claude-haiku-5-5`. Two steps fail now and then, and
-neither failure is the browser's:
+`uv run edit.py results/take-<stamp>.mp4` turns a take into a 1080p video: the phone beside a
+panel of the three steps, each with a clock counting the agent's own time from the timeline. The
+stretches where only the agent works play at 3× with a badge, and the clocks still count real
+seconds. It ends on the watch's replay time.
+
+With `claude-haiku-5-5`, the search and the message take 15 to 50 s each and the watch 45 to 155 s.
+Two steps fail now and then, and neither failure is the browser's:
 
 - On the B&B page, the agent sometimes clicks the date search's button instead of the contact
-  form's Submit, because it guessed a selector that matches both. Filling the form through Lightpanda's tools and
-  clicking Submit once gets the confirmation.
+  form's Submit, because it guessed a selector that matches both, or it reports success without
+  quoting the confirmation. Filling the form through Lightpanda's tools and clicking Submit once
+  gets the confirmation.
 - The watch can record a script that replays to an empty list. Craigslist serves its results in
   more than one shape, and the agent writes its filter code against fields the replayed page
-  doesn't have. The bot refuses such a watch and shows the script instead of saving it. `--save`
-  doesn't replay the script before writing it, which is the real gap.
+  doesn't have. The bot refuses such a watch and shows the script instead of saving it. With
+  [lightpanda-io/browser#4588](https://github.com/lightpanda-io/browser/pull/4588), `--save`
+  replays a read-only script before writing it and has the model fix it against the page when the
+  replay comes back empty. Without it, expect more watch attempts to be rejected.
 
 ## Caveats
 

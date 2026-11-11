@@ -24,6 +24,7 @@ OWNER = int(os.environ["TELEGRAM_OWNER_ID"])
 BIN = os.environ["LIGHTPANDA_BIN"]
 PROVIDER = os.environ.get("LP_PROVIDER")
 MODEL = os.environ.get("LP_MODEL")
+EFFORT = os.environ.get("LP_EFFORT")
 COOKIES = os.environ.get("LP_COOKIES")
 ALLOW = [c for c in os.environ.get("LP_ALLOW_CIDRS", "").split(",") if c]
 WATCHES = Path(os.environ.get("WATCH_DIR", Path(__file__).parent / "watches"))
@@ -66,6 +67,8 @@ def agent_args(task: str) -> list[str]:
         args += ["--provider", PROVIDER]
     if MODEL:
         args += ["--model", MODEL]
+    if EFFORT:
+        args += ["--effort", EFFORT]
     return args
 
 
@@ -180,14 +183,24 @@ def parse_every(words: list[str]) -> tuple[list[str], int]:
     return words, DEFAULT_EVERY
 
 
-def trace_summary(path: Path) -> str:
+def trace_summary(path: Path) -> tuple[str, float | None]:
+    """The recording's cost, and how long its closing replay took in seconds.
+
+    `--save` replays the script it writes once with no model, and that replay
+    is what runs after the last model call.
+    """
     try:
-        end = json.loads(path.read_text().splitlines()[-1])
-    except (OSError, IndexError, ValueError):
-        return ""
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+    except (OSError, ValueError):
+        return "", None
+    if not events or events[-1].get("type") != "end":
+        return "", None
+    end = events[-1]
     tokens = end.get("tokens", {})
     total = tokens.get("input", 0) + tokens.get("output", 0)
-    return f"{end.get('model_calls', 0)} model calls, {total:,} tokens"
+    models = [e for e in events if e.get("type") == "model"]
+    replay = (end["t"] - models[-1]["t"]) / 1000 if models else None
+    return f"{end.get('model_calls', 0)} model calls, {total:,} tokens", replay
 
 
 def interval(seconds: int) -> str:
@@ -260,14 +273,19 @@ async def watch(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     script = WATCHES / f"{wid}.js"
     trace = WATCHES / f"{wid}.trace.jsonl"
     args = [*agent_args(goal), "--save", str(script), "--trace", str(trace)]
-    code, _, err, rec_s = await with_progress(
+    code, saved_out, err, rec_s = await with_progress(
         update, trace, f"Recording watch {wid}…", run_lp(args, AGENT_TIMEOUT)
     )
     if code != 0 or not script.exists():
         log.info("event=watch-fail code=%d err=%s", code, json.dumps(failure(code, err)))
         await reply(update, failure(code, err))
         return
-    code, out, err, run_s = await run_lp(["run", str(script)], RUN_TIMEOUT)
+    cost, run_s = trace_summary(trace)
+    if saved_out:
+        # `--save` already replayed the script and printed what it returned.
+        out = saved_out
+    else:
+        code, out, err, run_s = await run_lp(["run", str(script)], RUN_TIMEOUT)
     if code != 0:
         log.info("event=watch-fail code=%d err=%s", code, json.dumps(failure(code, err)))
         await reply(update, "The recorded script does not replay.\n" + failure(code, err))
@@ -290,14 +308,14 @@ async def watch(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     save_watch(w)
     schedule(context.application, w)
     await reply(update, script.read_text(), pre=True)
-    cost = trace_summary(trace)
+    replay = f"Replay: {run_s * 1000:.0f} ms, no model call.\n" if run_s is not None else ""
     await update.message.reply_text(
-        f"Recorded in {rec_s:.1f} s ({cost}).\n"
-        f"Replay: {run_s * 1000:.0f} ms, no model call.\n\n"
+        f"Recorded in {rec_s:.1f} s ({cost}).\n{replay}\n"
         f"Now:{value_block(out)}Checking every {interval(every)}, I'll tell you when it changes.",
         parse_mode=ParseMode.HTML,
     )
-    log.info("event=watch id=%s rec_s=%.1f run_ms=%.0f now=%s", wid, rec_s, run_s * 1000, out)
+    run_ms = run_s * 1000 if run_s is not None else -1
+    log.info("event=watch id=%s rec_s=%.1f run_ms=%.0f now=%s", wid, rec_s, run_ms, out)
 
 
 async def list_watches(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

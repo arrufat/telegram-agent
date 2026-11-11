@@ -28,7 +28,7 @@ STEPS = [
     (
         "find",
         "Find me a used road bike for sale in San Francisco under $400 on Craigslist. "
-        "Give me the 3 best, with price and link.",
+        "Give me the 3 best, with price and link. Keep it short.",
         ("ask", "ask-fail"),
         "answer",
         r"\$\d+.*craigslist\.org",
@@ -45,7 +45,7 @@ STEPS = [
     (
         "watch",
         "/watch the 3 newest road bikes under $400 in San Francisco on Craigslist, "
-        "with price and link every=24h",
+        "from the search results only, with price and link every=24h",
         ("watch", "watch-fail"),
         "now",
         r"craigslist\.org/view",
@@ -124,10 +124,18 @@ def send_button(field: ET.Element) -> ET.Element:
 
 # The field and the Send arrow stay put between messages; a uiautomator dump costs 1-2 s.
 SPOTS: dict[str, tuple[int, int]] = {}
+SCREEN = (0, 0)
+# Below Telegram's chat header, which covers the top of the message list.
+HEADER_BOTTOM = 0
 
 
 def locate_controls() -> None:
     """Finds the field and the Send arrow before recording, so the first message isn't slow."""
+    global SCREEN, HEADER_BOTTOM
+    w, h = map(int, re.findall(r"\d+", adb("shell", "wm", "size"))[-2:])
+    SCREEN = (w, h)
+    back = [n for n in ui_nodes() if n.get("content-desc") == "Go back"]
+    HEADER_BOTTOM = bounds(back[0])[3] if back else h // 8
     SPOTS["field"] = point(input_field())
     tap(SPOTS["field"])
     time.sleep(0.6)
@@ -146,12 +154,10 @@ def type_message(text: str) -> None:
     adb("shell", "input", "keycombination", "113", "29")
     adb("shell", "input", "keyevent", "67")
     assert "'" not in text, "adb input text can't type an apostrophe inside single quotes"
-    words = text.split(" ")
-    for i in range(0, len(words), 3):
-        chunk = ("%s" if i else "") + "%s".join(words[i : i + 3])
-        adb("shell", "input", "text", f"'{chunk}'")
-        time.sleep(0.1)
-    time.sleep(0.6)
+    # In one go: the keyboard pushes the last reply up under the header for as
+    # long as it is open.
+    adb("shell", "input", "text", "'" + text.replace(" ", "%s") + "'")
+    time.sleep(0.4)
     tap(SPOTS["send"])
     time.sleep(0.3)
     adb("shell", "input", "keyevent", "4")  # BACK hides the keyboard
@@ -182,6 +188,40 @@ def clear_chat(chat_id: str, back: int = 2000) -> None:
     ids = list(range(max(1, newest - back), newest + 1))
     for i in range(0, len(ids), 100):
         telegram("deleteMessages", chat_id=chat_id, message_ids=ids[i : i + 100])
+
+
+def swipe(frm: float, to: float, ms: int) -> None:
+    """A vertical swipe through the middle of the screen, as fractions of its height."""
+    w, h = SCREEN
+    x = str(w // 2)
+    adb("shell", "input", "swipe", x, str(int(h * frm)), x, str(int(h * to)), str(ms))
+
+
+def read_script() -> None:
+    """Scrolls back to the recorded script, then down through it at reading pace.
+
+    The script and the watch's result arrive together, and Telegram leaves the
+    view at the result, so the script would only fly past. Messages are
+    text-bearing ViewGroups whose bounds stop at the screen edge: the script's
+    first line shows once its top is below the header, and the end is reached
+    once the newest message ends above the message field.
+    """
+    for _ in range(12):
+        nodes = ui_nodes()
+        script = [n for n in nodes if "new Page()" in n.get("text", "")]
+        if script and bounds(script[-1])[1] > HEADER_BOTTOM:
+            break
+        swipe(0.3, 0.75, 500)
+        time.sleep(0.3)
+    time.sleep(3)
+    for _ in range(15):
+        nodes = ui_nodes()
+        field_top = min(bounds(n)[1] for n in nodes if n.get("class") == "android.widget.EditText")
+        messages = [n for n in nodes if n.get("text") and n.get("class").endswith(".ViewGroup")]
+        if not messages or max(bounds(n)[3] for n in messages) <= field_top:
+            return
+        swipe(0.7, 0.4, 1500)
+        time.sleep(1.5)
 
 
 class Bot:
@@ -247,6 +287,43 @@ def preflight() -> tuple[str, str, str]:
     return pkg, username, stay_on
 
 
+def notification_keys() -> list[str]:
+    """Keys of the apps' notifications on screen; the system's (user -1) stay."""
+    out = adb("shell", "dumpsys", "notification", "--noredact")
+    keys = re.findall(r"NotificationRecord\(0x[0-9a-f]+: pkg=\S+ .*? key=(0\|[^ ]+?):?\)?\s", out)
+    return sorted(set(keys))
+
+
+def quiet_phone():
+    """Keeps notifications out of the take, and returns what undoes it.
+
+    Do Not Disturb alone only mutes sound by default, so an app's pop-up still
+    lands on screen: pop-ups are turned off too. The notifications already
+    posted are snoozed, which takes their icons off the status bar, and
+    unsnoozed afterwards.
+    """
+    heads_up = adb("shell", "settings", "get", "global", "heads_up_notifications_enabled").strip()
+    zen_mode = adb("shell", "settings", "get", "global", "zen_mode").strip()
+    adb("shell", "cmd", "notification", "set_dnd", "priority")
+    adb("shell", "settings", "put", "global", "heads_up_notifications_enabled", "0")
+    snoozed = notification_keys()
+    for key in snoozed:
+        adb("shell", "cmd", "notification", "snooze", "--for", "1800000", f"'{key}'", check=False)
+
+    def restore() -> None:
+        for key in snoozed:
+            adb("shell", "cmd", "notification", "unsnooze", f"'{key}'", check=False)
+        setting = ("global", "heads_up_notifications_enabled")
+        if heads_up == "null":
+            adb("shell", "settings", "delete", *setting, check=False)
+        else:
+            adb("shell", "settings", "put", *setting, heads_up, check=False)
+        if zen_mode == "0":
+            adb("shell", "cmd", "notification", "set_dnd", "off", check=False)
+
+    return restore
+
+
 def record(args: argparse.Namespace, bot: Bot, pkg: str, username: str) -> None:
     clear_chat(os.environ["TELEGRAM_OWNER_ID"])
     # An open chat keeps showing messages deleted through the API until it is reopened.
@@ -265,8 +342,7 @@ def record(args: argparse.Namespace, bot: Bot, pkg: str, username: str) -> None:
     ensure_input()
     locate_controls()
 
-    zen_mode = adb("shell", "settings", "get", "global", "zen_mode").strip()
-    adb("shell", "cmd", "notification", "set_dnd", "priority")
+    restore = quiet_phone()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     rec = subprocess.Popen(
         [
@@ -301,14 +377,17 @@ def record(args: argparse.Namespace, bot: Bot, pkg: str, username: str) -> None:
             if not re.search(expect, ev[field], re.S):
                 raise RuntimeError(f"bad take: {label} {field} doesn't match {expect!r}")
             took = ev.get("s") or ev.get("rec_s")
-            mark(f"{label}: done in {took} s")
+            replay = f", replay {ev['run_ms']} ms" if ev.get("run_ms", "-1") != "-1" else ""
+            mark(f"{label}: done in {took} s{replay}")
+            if label == "watch":
+                time.sleep(2)
+                read_script()
             time.sleep(args.hold)
         ok = True
     finally:
         rec.send_signal(signal.SIGINT)
         rec.wait(15)
-        if zen_mode == "0":
-            adb("shell", "cmd", "notification", "set_dnd", "off", check=False)
+        restore()
         marks_file = args.out.with_suffix(".marks.txt")
         marks_file.write_text("".join(f"{t:.1f}\t{label}\n" for t, label in marks))
         print(("take saved: " if ok else "take FAILED, partial video: ") + str(args.out))
