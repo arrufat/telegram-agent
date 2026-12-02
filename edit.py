@@ -1,4 +1,4 @@
-"""Turns a phone take into a 1080p video: the phone beside a panel of the three steps.
+"""Turns a phone take into a 1080p video: the phone beside a panel of the two steps.
 
   uv run edit.py results/take-<stamp>.mp4
 
@@ -37,19 +37,10 @@ STEPS = [
         "fills and submits the B&B's contact form",
         "● sent, the site confirmed",
     ),
-    (
-        "watch",
-        "watch",
-        "--save records the run as a script",
-        "● replays in {replay} s, no model call",
-    ),
 ]
 TITLE = "Text your browser"
 SUBTITLE = "a Telegram bot in front of lightpanda agent · Claude Haiku 5.5"
-PUNCHLINE = (
-    "The model runs once.",
-    "Every check after that is a {replay} s replay, no model call.",
-)
+TAGLINE = "You text. Lightpanda browses."
 
 
 def font(style: str) -> str:
@@ -62,7 +53,7 @@ def font(style: str) -> str:
 
 
 def read_marks(path: Path) -> dict[str, dict[str, float]]:
-    """{step: {"sent": t, "done": t, "took": agent seconds, "replay": seconds?}}."""
+    """{step: {"sent": t, "done": t, "took": agent seconds}}."""
     steps: dict[str, dict[str, float]] = {}
     for line in path.read_text().splitlines():
         t, label = line.split("\t", 1)
@@ -72,8 +63,6 @@ def read_marks(path: Path) -> dict[str, dict[str, float]]:
             step["sent"] = float(t)
         elif m := re.match(r"done in ([\d.]+) s", what):
             step["done"], step["took"] = float(t), float(m[1])
-            if r := re.search(r"replay (\d+) ms", what):
-                step["replay"] = int(r[1]) / 1000
     return steps
 
 
@@ -106,12 +95,8 @@ def between(a: float, b: float) -> str:
     return f"between(t\\,{a:.3f}\\,{b:.3f})"
 
 
-def build(video: Path, out: Path, replay_ms: int | None) -> None:
+def build(video: Path, out: Path, plain: bool = False) -> None:
     marks = read_marks(video.with_suffix(".marks.txt"))
-    watch = marks["watch"]
-    replay = watch.get("replay") or (replay_ms / 1000 if replay_ms else None)
-    if replay is None:
-        raise SystemExit("the marks have no replay time for the watch: pass --replay-ms")
     duration = float(
         subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video],
@@ -136,11 +121,15 @@ def build(video: Path, out: Path, replay_ms: int | None) -> None:
         p.text(heading, PANEL_X, y, 40, MUTED, medium=True, when=f"lt(t\\,{start:.3f})")
         p.text(heading, PANEL_X, y, 40, INK, medium=True, when=f"gte(t\\,{start:.3f})")
         p.text(detail, PANEL_X + 4, y + 56, 24, MUTED)
+        if plain:
+            p.text(done_text, PANEL_X + 4, y + 104, 28, GREEN, when=f"gt(t\\,{done:.3f})")
+            y += 215
+            continue
         digits = f"text='{clock(start, s['took'])}'"
         p.draw(digits, PANEL_X, y + 100, 60, BLUE, medium=True, when=between(start, done))
         p.draw(digits, PANEL_X, y + 100, 60, INK, medium=True, when=f"gt(t\\,{done:.3f})")
         p.text(
-            done_text.format(replay=f"{replay:.1f}"),
+            done_text,
             PANEL_X + 290,
             y + 122,
             26,
@@ -151,18 +140,18 @@ def build(video: Path, out: Path, replay_ms: int | None) -> None:
             fast.append((start + LEAD_IN, done - LEAD_OUT))
         y += 215
 
-    for k, line in enumerate(PUNCHLINE):
-        p.text(
-            line.format(replay=f"{replay:.1f}"),
-            PANEL_X,
-            925 + k * 44,
-            28,
-            INK,
-            medium=True,
-            when=f"gte(t\\,{watch['done'] + 2:.3f})",
-        )
-    badge = "+".join(between(a, b) for a, b in fast)
-    p.text(f"▶▶ {SPEED}×", PHONE_X + 448 + 30, PHONE_Y + 10, 28, MUTED, medium=True, when=badge)
+    p.text(
+        TAGLINE,
+        PANEL_X,
+        900,
+        48,
+        INK,
+        medium=True,
+        when=f"gte(t\\,{marks[STEPS[-1][0]]['done'] + 2:.3f})",
+    )
+    if fast:
+        badge = "+".join(between(a, b) for a, b in fast)
+        p.text(f"▶▶ {SPEED}×", PHONE_X + 478, PHONE_Y + 10, 28, MUTED, medium=True, when=badge)
 
     # Normal and fast stretches, in order, over the whole recording.
     cuts, t = [], 0.0
@@ -222,12 +211,11 @@ def main() -> None:
     ap.add_argument("video", type=Path)
     ap.add_argument("--out", type=Path)
     ap.add_argument(
-        "--replay-ms", type=int, help="the watch's replay time, for takes whose marks lack it"
+        "--plain", action="store_true", help="real time throughout, with no clocks on the panel"
     )
     args = ap.parse_args()
-    build(
-        args.video, args.out or args.video.with_name(args.video.stem + "-edit.mp4"), args.replay_ms
-    )
+    suffix = "-plain.mp4" if args.plain else "-edit.mp4"
+    build(args.video, args.out or args.video.with_name(args.video.stem + suffix), args.plain)
 
 
 if __name__ == "__main__":

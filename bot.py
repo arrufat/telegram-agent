@@ -72,17 +72,36 @@ def agent_args(task: str) -> list[str]:
     return args
 
 
+def field_name(selector: str) -> str:
+    """A CSS selector as the word a person would use: `#contact-email` is "contact email".
+
+    Quoted text and ids name a field; class names are often styling noise, so a selector with only
+    those is just "field".
+    """
+    if quoted := re.findall(r"[\"']([^\"']+)[\"']", selector):
+        return quoted[-1]
+    if ids := re.findall(r"#([A-Za-z][\w-]*)", selector):
+        word = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", ids[-1])
+        return re.sub(r"[-_]+", " ", word).lower()
+    if tags := re.findall(r"(?:^|[\s>+~])([a-z]+)(?![\w-])", selector):
+        return {"input": "field", "a": "link"}.get(tags[-1], tags[-1])
+    return "field" if selector else ""
+
+
 def step_line(ev: dict) -> str | None:
-    """One trace tool call as a short line for the live draft, or None to leave it out."""
+    """One trace tool call as a short line for the live draft, or None to leave it out.
+
+    Selectors are named, not quoted, so the chat shows no code.
+    """
     name, args = ev.get("name"), ev.get("args") or {}
-    target = args.get("selector", "")
+    target = field_name(args.get("selector", ""))
     if url := args.get("url"):
         u = urlsplit(url)
         line = f"open {u.netloc}{u.path if u.path != '/' else ''}"
     elif name == "fill":
         line = f"fill {target}: {str(args.get('value', ''))[:40]}"
     elif name in ("click", "press", "selectOption", "setChecked"):
-        line = f"{name} {target}".strip()
+        line = f"{re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', name).lower()} {target}".strip()
     elif name == "search":
         line = f"search {args.get('query', '')}"
     elif name == "extract":
@@ -147,7 +166,8 @@ def markdown_html(text: str) -> str:
     text = html.escape(text)
     text = re.sub(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)", r'<a href="\2">\1</a>', text)
     text = re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", text)
-    return re.sub(r"`([^`\n]+)`", r"<code>\1</code>", text)
+    # Inline code reads as plain text in a chat.
+    return re.sub(r"`([^`\n]+)`", r"\1", text)
 
 
 def value_block(out: str) -> str:
@@ -344,8 +364,7 @@ async def unwatch(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await reply(
         update,
-        "Tell me what to do on the web and I'll do it in a browser.\n"
-        "/watch <goal> [every=10m] checks something on a schedule without the model.",
+        "Tell me what to do on the web and I'll do it in a browser.",
     )
 
 

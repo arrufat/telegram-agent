@@ -1,7 +1,7 @@
 """Records one demo take on an Android phone with no hands on the keyboard.
 
 Starts the bot, records the phone with scrcpy, and types each STEPS message into Telegram over adb:
-a marketplace search, a contact form with a confirmation, then a watch on the search. Every step
+a marketplace search, then a contact form with a confirmation. Every step
 waits on the bot's own event log, not on a timer, and the take is rejected when a reply misses
 what it should contain.
 """
@@ -23,7 +23,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 HERE = Path(__file__).parent
-# (label, message, events that end the step, field to check, what it must match)
+# (label, message, events that end the step, field to check, what it must match, what it must not)
 STEPS = [
     (
         "find",
@@ -32,6 +32,7 @@ STEPS = [
         ("ask", "ask-fail"),
         "answer",
         r"\$\d+.*craigslist\.org",
+        r"(?i)resolve|could ?n[o']t|only one",
     ),
     (
         "message",
@@ -41,14 +42,8 @@ STEPS = [
         ("ask", "ask-fail"),
         "answer",
         r"(?i)thanks for getting in touch",
-    ),
-    (
-        "watch",
-        "/watch the 3 newest road bikes under $400 in San Francisco on Craigslist, "
-        "from the search results only, with price and link every=24h",
-        ("watch", "watch-fail"),
-        "now",
-        r"craigslist\.org/view",
+        # An answer that owns up to a slip reads as a failure on screen.
+        r"(?i)mistake|twice|submit again",
     ),
 ]
 TELEGRAM_PACKAGES = ("org.telegram.messenger", "org.telegram.messenger.web")
@@ -124,18 +119,10 @@ def send_button(field: ET.Element) -> ET.Element:
 
 # The field and the Send arrow stay put between messages; a uiautomator dump costs 1-2 s.
 SPOTS: dict[str, tuple[int, int]] = {}
-SCREEN = (0, 0)
-# Below Telegram's chat header, which covers the top of the message list.
-HEADER_BOTTOM = 0
 
 
 def locate_controls() -> None:
     """Finds the field and the Send arrow before recording, so the first message isn't slow."""
-    global SCREEN, HEADER_BOTTOM
-    w, h = map(int, re.findall(r"\d+", adb("shell", "wm", "size"))[-2:])
-    SCREEN = (w, h)
-    back = [n for n in ui_nodes() if n.get("content-desc") == "Go back"]
-    HEADER_BOTTOM = bounds(back[0])[3] if back else h // 8
     SPOTS["field"] = point(input_field())
     tap(SPOTS["field"])
     time.sleep(0.6)
@@ -190,40 +177,6 @@ def clear_chat(chat_id: str, back: int = 2000) -> None:
         telegram("deleteMessages", chat_id=chat_id, message_ids=ids[i : i + 100])
 
 
-def swipe(frm: float, to: float, ms: int) -> None:
-    """A vertical swipe through the middle of the screen, as fractions of its height."""
-    w, h = SCREEN
-    x = str(w // 2)
-    adb("shell", "input", "swipe", x, str(int(h * frm)), x, str(int(h * to)), str(ms))
-
-
-def read_script() -> None:
-    """Scrolls back to the recorded script, then down through it at reading pace.
-
-    The script and the watch's result arrive together, and Telegram leaves the
-    view at the result, so the script would only fly past. Messages are
-    text-bearing ViewGroups whose bounds stop at the screen edge: the script's
-    first line shows once its top is below the header, and the end is reached
-    once the newest message ends above the message field.
-    """
-    for _ in range(12):
-        nodes = ui_nodes()
-        script = [n for n in nodes if "new Page()" in n.get("text", "")]
-        if script and bounds(script[-1])[1] > HEADER_BOTTOM:
-            break
-        swipe(0.3, 0.75, 500)
-        time.sleep(0.3)
-    time.sleep(3)
-    for _ in range(15):
-        nodes = ui_nodes()
-        field_top = min(bounds(n)[1] for n in nodes if n.get("class") == "android.widget.EditText")
-        messages = [n for n in nodes if n.get("text") and n.get("class").endswith(".ViewGroup")]
-        if not messages or max(bounds(n)[3] for n in messages) <= field_top:
-            return
-        swipe(0.7, 0.4, 1500)
-        time.sleep(1.5)
-
-
 class Bot:
     def __init__(self, env: dict[str, str]):
         self.events: queue.Queue[dict[str, str]] = queue.Queue()
@@ -237,7 +190,7 @@ class Bot:
             sys.stderr.write("  bot | " + line)
             if m := re.search(r"event=(\S+)(.*)", line):
                 fields = dict(re.findall(r"(\w+)=(\S+)", m[2]))
-                for key in ("now", "answer"):
+                for key in ("answer",):
                     rest = re.search(rf"{key}=(.*)$", line)
                     fields[key] = rest[1].strip() if rest else ""
                 self.events.put({"event": m[1], **fields})
@@ -366,7 +319,7 @@ def record(args: argparse.Namespace, bot: Bot, pkg: str, username: str) -> None:
     ok = False
     try:
         time.sleep(2)
-        for label, message, events, field, expect in STEPS:
+        for label, message, events, field, expect, reject in STEPS:
             if args.only and label not in args.only:
                 continue
             mark(f"{label}: sent")
@@ -376,12 +329,9 @@ def record(args: argparse.Namespace, bot: Bot, pkg: str, username: str) -> None:
                 raise RuntimeError(f"{label} failed, see the bot log above")
             if not re.search(expect, ev[field], re.S):
                 raise RuntimeError(f"bad take: {label} {field} doesn't match {expect!r}")
-            took = ev.get("s") or ev.get("rec_s")
-            replay = f", replay {ev['run_ms']} ms" if ev.get("run_ms", "-1") != "-1" else ""
-            mark(f"{label}: done in {took} s{replay}")
-            if label == "watch":
-                time.sleep(2)
-                read_script()
+            if reject and (m := re.search(reject, ev[field])):
+                raise RuntimeError(f"bad take: {label} {field} says {m[0]!r}")
+            mark(f"{label}: done in {ev['s']} s")
             time.sleep(args.hold)
         ok = True
     finally:
