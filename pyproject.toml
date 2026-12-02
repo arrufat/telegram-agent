@@ -3,6 +3,7 @@ name = "telegram-agent"
 version = "0.1.0"
 description = "A Telegram bot that relays messages to `lightpanda agent` and replays watches with `lightpanda run`"
 requires-python = ">=3.12"
+license = "MIT"
 dependencies = ["python-telegram-bot[job-queue]>=22.6,<23"]
 
 [dependency-groups]
